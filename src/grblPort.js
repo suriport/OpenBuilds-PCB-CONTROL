@@ -27,6 +27,8 @@ var port = null;
 var oldIpList;
 var portOpenHandlers = [];
 var portCloseHandlers = [];
+var portScanTimer; // PCB-Control: needed to stop the port scan on quit
+var pendingScan; // PCB-Control: the latest SerialPort.list() call
 
 
 function friendlyPortName(port) {
@@ -88,7 +90,8 @@ function friendlyPortName(port) {
 }
 
 async function findPorts() {
-  const ports = await SerialPort.list()
+  pendingScan = SerialPort.list(); // PCB-Control
+  const ports = await pendingScan
   status.comms.interfaces.ports = [];
   for (const port of ports) {
     if (port.productId || port.vendorId) {
@@ -182,6 +185,28 @@ function closePort() {
       port.isOpen = false;
     }
   }
+}
+
+// PCB-Control: call before the app exits. Quitting while the serial port is open, or while a port scan
+// is running, crashes the serialport module (SIGABRT, Napi::Error). Sends nothing to the controller.
+async function shutdownPort() {
+  clearInterval(portScanTimer);
+
+  // must be registered before closePort(). Telnet sockets don't need to be waited for
+  const portClosed = new Promise((resolve) => {
+    if (status.comms.interfaces.type == "usb" && port && (port.isOpen || port.closing)) {
+      port.once('close', resolve);
+    } else {
+      resolve();
+    }
+  });
+  closePort();
+
+  // never block quitting for more than one second
+  const timeout = new Promise((resolve) => setTimeout(resolve, 1000));
+  await Promise.race([Promise.allSettled([portClosed, pendingScan]), timeout]);
+  // let the native callbacks finish before the caller exits
+  await new Promise((resolve) => setImmediate(resolve));
 }
 
 function addPortOpenHandler(handler) {
@@ -302,7 +327,7 @@ function initGrblPort() {
   addConnectionHandler(onConnection);
 
   findPorts();
-  setInterval(function() {
+  portScanTimer = setInterval(function() {
     if (status.comms.connectionStatus == 0) {
       findPorts();
     }
@@ -311,6 +336,7 @@ function initGrblPort() {
 
 export {
   closePort,
+  shutdownPort,
   addPortOpenHandler,
   addPortCloseHandler,
   initGrblPort,

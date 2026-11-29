@@ -52,7 +52,8 @@ import {
 } from './systemInfo.js';
 
 import {
-  initGrblPort
+  initGrblPort,
+  shutdownPort // PCB-Control
 } from './grblPort.js';
 
 import {
@@ -86,6 +87,7 @@ var forceShowGui = false;
 var appIcon = null,
   jogWindow = null,
   forceQuit;
+var exiting = false; // PCB-Control
 
 
 // eslint-disable-next-line no-unused-vars
@@ -170,11 +172,18 @@ function createApp() {
   }
 }
 
+// PCB-Control: close the serial port before exiting, see shutdownPort()
 function exitApp() {
+  if (exiting) {
+    return;
+  }
+  exiting = true;
   if (appIcon) {
     appIcon.destroy();
   }
-  electronApp.exit(0);
+  shutdownPort()
+    .catch((err) => debug_log("Error while closing the port: " + err.message))
+    .finally(() => electronApp.exit(0));
 }
 
 function createMacMenu() {
@@ -458,8 +467,7 @@ function initElectron() {
   const gotTheLock = electronApp.requestSingleInstanceLock()
   if (!gotTheLock) {
     debug_log("Already running! Check the System Tray")
-    electronApp.exit(0);
-    electronApp.quit();
+    exitApp(); // PCB-Control: waits for the running port scan
     return;
   }
 
@@ -477,7 +485,10 @@ function initElectron() {
   // On OS X it is common for applications and their menu bar
   // to stay active until the user quits explicitly with Cmd + Q
   // We don't take that route, we close it completely
-  electronApp.on('will-quit', exitApp);
+  electronApp.on('will-quit', function(event) {
+    event.preventDefault(); // PCB-Control: exitApp() exits after the port is closed
+    exitApp();
+  });
 
   // Quit when all windows are closed.
   // On OS X it is common for applications and their menu bar
